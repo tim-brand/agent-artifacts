@@ -1,0 +1,37 @@
+# Deploys agent-artifacts to the home cluster through Kuberize. Every push to master deploys the image that
+# .github/workflows/image.yml pushes for that commit (ghcr.io/tim-brand/agent-artifacts:<7-character sha>).
+#
+# First deployment: a second instance next to the one Terraform runs, with its own two addresses
+# (artifacts-kz.stinosa.com and artifacts-kz-content.stinosa.com), its own disk and its own signing secret, so nothing
+# of today's instance changes. It signs people in itself (AUTH_MODE=password): Kuberize cannot put Authentik in front.
+#
+# Secrets, set once per deployment with `kuberize secrets set <NAME> -d production`:
+#   SIGNING_SECRET  new random text of at least 32 characters, such as the output of: openssl rand -base64 48
+#   AUTH_USERS      one entry email:hash per person, made with: node src/hash-password.ts you@example.com
+name: agent-artifacts
+image: ghcr.io/tim-brand/agent-artifacts:${short_sha}
+deployments:
+  production:
+    follow: { branch: master }
+app:
+  port: 3000
+  # Answers on any host, so the readiness check needs no Host header.
+  health: /healthz
+  memory: 512Mi
+  env:
+    APP_ORIGIN: ${modules.app.url}
+    CONTENT_ORIGIN: ${modules.content.url}
+    AUTH_MODE: password
+  secrets: [SIGNING_SECRET, AUTH_USERS]
+  # SQLite and the artifact files. Kuberize runs an app with a disk as one copy, stops the old one before the new one
+  # starts, and gives the pod fsGroup 1000, which is the image's user node. A disk can grow later, never shrink.
+  disk: { path: /data, size: 1Gi }
+modules:
+  app:
+    use: ingress
+    host: artifacts-kz
+    # A publish over /mcp can be up to 51 MiB.
+    body-size: 64m
+  content:
+    use: ingress
+    host: artifacts-kz-content
